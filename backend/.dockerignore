@@ -1,0 +1,6 @@
+**/.idea
+**/target
+**/.git
+hrmsattendanceservice/src/main/resources/application.properties
+hrmspayroll/src/main/resources/application.properties
+hrmsapigateway/src/main/resources/application.properties

@@ -1,0 +1,114 @@
+name: hrms-portal
+x-common: &common
+  restart: unless-stopped
+x-client: &client
+  SPRING_CONFIG_IMPORT: configserver:http://config:8888
+  EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery:8761/eureka/
+  MANAGEMENT_TRACING_EXPORT_ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
+services:
+  database:
+    <<: *common
+    image: ${DOCKERHUB_NAMESPACE:-hrmslocal}/hrms-database:${TAG:-v1}
+    build: ./deploy/mysql
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: abeshrms
+      MYSQL_USER: hrms
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes: [mysql-data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u hrms hrms_payroll_db -e 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+  zipkin:
+    <<: *common
+    image: openzipkin/zipkin:3
+  discovery:
+    <<: *common
+    image: ${DOCKERHUB_NAMESPACE:-hrmslocal}/hrms-discovery:${TAG:-v1}
+    build:
+      context: ./backend
+      args: { MODULE: hrmseurekaserver, APP_NAME: hrmseurekaserver }
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8761; printf 'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; head -1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+  config:
+    <<: *common
+    image: ${DOCKERHUB_NAMESPACE:-hrmslocal}/hrms-config:${TAG:-v1}
+    build:
+      context: ./backend
+      args: { MODULE: hrmsconfigserver, APP_NAME: hrmsconfigserver }
+    depends_on:
+      discovery: { condition: service_healthy }
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://discovery:8761/eureka/
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8888; printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; head -1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+  attendance:
+    <<: *common
+    image: ${DOCKERHUB_NAMESPACE:-hrmslocal}/hrms-attendance:${TAG:-v1}
+    build:
+      context: ./backend
+      args: { MODULE: hrmsattendanceservice, APP_NAME: hrmsattendanceservice }
+    depends_on:
+      config: { condition: service_healthy }
+      database: { condition: service_healthy }
+    environment:
+      <<: *client
+      SPRING_DATASOURCE_URL: jdbc:mysql://database:3306/abeshrms?allowPublicKeyRetrieval=true&useSSL=false
+      SPRING_DATASOURCE_USERNAME: hrms
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8081; printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; head -1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+  payroll:
+    <<: *common
+    image: ${DOCKERHUB_NAMESPACE:-hrmslocal}/hrms-payroll:${TAG:-v1}
+    build:
+      context: ./backend
+      args: { MODULE: hrmspayroll, APP_NAME: hrmspayrollservice }
+    depends_on:
+      config: { condition: service_healthy }
+      database: { condition: service_healthy }
+    environment:
+      <<: *client
+      SPRING_DATASOURCE_URL: jdbc:mysql://database:3306/hrms_payroll_db?allowPublicKeyRetrieval=true&useSSL=false
+      SPRING_DATASOURCE_USERNAME: hrms
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8082; printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; head -1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+  gateway:
+    <<: *common
+    image: ${DOCKERHUB_NAMESPACE:-hrmslocal}/hrms-gateway:${TAG:-v1}
+    build:
+      context: ./backend
+      args: { MODULE: hrmsapigateway, APP_NAME: hrmsapigateway }
+    depends_on:
+      config: { condition: service_healthy }
+    environment:
+      <<: *client
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; head -1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+  frontend:
+    <<: *common
+    image: ${DOCKERHUB_NAMESPACE:-hrmslocal}/hrms-frontend:${TAG:-v1}
+    build: ./frontend
+    depends_on:
+      gateway: { condition: service_healthy }
+    ports: ["${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8088}:80"]
+volumes:
+  mysql-data:
